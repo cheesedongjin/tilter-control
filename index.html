@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tilter 전원</title>
+<style>
+:root { color-scheme: light dark; --bg: #f2f4f7; --card: #fff; --ink: #142033; --dim: #56627a; --line: #ccd3de; --go: #17457a; --go-ink: #fff; --warn: #a33a12; --lamp: #e0a02b; }
+@media (prefers-color-scheme: dark) { :root { --bg: #101a2b; --card: #18243a; --ink: #e8edf5; --dim: #a3afc4; --line: #34435f; --go: #e0a02b; --go-ink: #1a1405; --warn: #ff9d73; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 system-ui, "Malgun Gothic", sans-serif; }
+main { max-width: 440px; margin: 0 auto; padding: 24px 16px 48px; display: grid; gap: 16px; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 8px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+.state { display: flex; align-items: center; gap: 12px; font-size: 24px; font-weight: 700; }
+.lamp { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--dim); flex: none; }
+.on .lamp { background: var(--lamp); border-color: var(--lamp); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 12px 0 0; }
+dt { color: var(--dim); } dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+button { font: inherit; font-weight: 600; min-height: 48px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--ink); padding: 8px 12px; cursor: pointer; width: 100%; }
+button.main { background: var(--go); color: var(--go-ink); border-color: var(--go); }
+button.sure { background: var(--warn); color: var(--card); border-color: var(--warn); }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 3px solid var(--lamp); outline-offset: 2px; }
+label { display: block; } input[type=password], input[type=text] { font: inherit; width: 100%; min-height: 48px; padding: 8px 12px; margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
+input[type=file] { width: 100%; font: inherit; margin-bottom: 8px; }
+p { margin: 8px 0 0; } .dim { color: var(--dim); font-size: 14px; }
+#msg { min-height: 1.55em; margin: 0; } #msg.bad { color: var(--warn); font-weight: 600; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+<h1 id="name">Tilter 전원</h1>
+<section id="login">
+  <form id="form">
+    <label for="pw">암호</label>
+    <input id="pw" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="xxxx-xxxx-xxxx">
+    <label><input id="keep" type="checkbox"> 이 기기에 암호 저장</label>
+    <p><button class="main" id="connect">연결</button></p>
+  </form>
+  <p class="dim" id="nobt" hidden>이 브라우저는 블루투스 연결을 지원하지 않습니다. 컴퓨터나 안드로이드의 Chrome, Edge 에서 여세요. 기체의 와이파이에 붙어 있다면 http://192.168.4.1 을 여세요.</p>
+</section>
+<p id="msg" role="status" aria-live="polite"></p>
+<div id="panel" hidden style="display:grid;gap:16px">
+  <section>
+    <div class="state" id="state"><span class="lamp"></span><span id="st"></span></div>
+    <dl><dt>배터리</dt><dd id="bat"></dd><dt>시동</dt><dd id="arm"></dd><dt>와이파이</dt><dd id="wf"></dd></dl>
+  </section>
+  <div class="row"><button class="main" id="on">켜기</button><button id="off">끄기</button></div>
+  <section>
+    <h2>와이파이</h2>
+    <button id="wifi"></button>
+    <p class="dim">기체가 켜져 있으면 저절로 켜지고, 시동을 걸면 꺼집니다. 이름은 <span id="ssid"></span>, 암호는 위와 같습니다 (- 없이). QGroundControl 은 붙기만 하면 연결되고, Mission Planner 는 UDP 14550 을 고릅니다.</p>
+  </section>
+  <section id="fw" hidden>
+    <h2>무선 기판 펌웨어 <span class="dim" id="ver"></span></h2>
+    <input type="file" id="file" accept=".bin" aria-label="펌웨어 파일"><button id="up">새 펌웨어 넣기</button>
+    <p class="dim">tilter_radio.bin 을 고릅니다. 비행 컨트롤러의 펌웨어가 아닙니다.</p>
+  </section>
+</div>
+</main>
+<script>
+'use strict';
+// ---------------------------------------------------------------- 암호 계산. http 화면에서는 브라우저의 암호 기능을 쓸 수 없어 직접 한다
+const K = new Uint32Array(64), H0 = new Uint32Array(8);
+{ let n = 0; const frac = (x) => (x - Math.floor(x)) * 4294967296 >>> 0;
+  for (let p = 2; n < 64; p++) { let ok = true; for (let d = 2; d * d <= p; d++) if (p % d === 0) { ok = false; break; }
+    if (ok) { if (n < 8) H0[n] = frac(Math.sqrt(p)); K[n++] = frac(Math.cbrt(p)); } } }
+const W = new Uint32Array(64);
+function block(h, d, o) {
+  for (let i = 0; i < 16; i++) W[i] = d[o + 4 * i] << 24 | d[o + 4 * i + 1] << 16 | d[o + 4 * i + 2] << 8 | d[o + 4 * i + 3];
+  for (let i = 16; i < 64; i++) { const a = W[i - 15], b = W[i - 2];
+    W[i] = W[i - 16] + W[i - 7] + ((a >>> 7 | a << 25) ^ (a >>> 18 | a << 14) ^ a >>> 3) + ((b >>> 17 | b << 15) ^ (b >>> 19 | b << 13) ^ b >>> 10); }
+  let [a, b, c, e4, e, f, g, x] = h;
+  for (let i = 0; i < 64; i++) {
+    const t = x + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + K[i] + W[i] | 0;
+    const u = ((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c) | 0;
+    x = g; g = f; f = e; e = e4 + t | 0; e4 = c; c = b; b = a; a = t + u | 0; }
+  h[0] += a; h[1] += b; h[2] += c; h[3] += e4; h[4] += e; h[5] += f; h[6] += g; h[7] += x;
+}
+function sha(d, h0, before) {              // h0: 이미 before 바이트를 넣은 상태
+  const h = Uint32Array.from(h0 || H0), n = (before || 0) + d.length, full = d.length & ~63, r = d.length - full;
+  for (let i = 0; i < full; i += 64) block(h, d, i);
+  const t = new Uint8Array(r < 56 ? 64 : 128), v = new DataView(t.buffer);
+  t.set(d.subarray(full)); t[r] = 128; v.setUint32(t.length - 8, Math.floor(n / 536870912)); v.setUint32(t.length - 4, n * 8 >>> 0);
+  for (let i = 0; i < t.length; i += 64) block(h, t, i);
+  const o = new Uint8Array(32), w = new DataView(o.buffer); h.forEach((q, i) => w.setUint32(4 * i, q)); return o;
+}
+function hmac(key) {
+  const k = new Uint8Array(64); k.set(key.length > 64 ? sha(key) : key);
+  const i = Uint32Array.from(H0), o = Uint32Array.from(H0); block(i, k.map((b) => b ^ 0x36), 0); block(o, k.map((b) => b ^ 0x5c), 0);
+  return (m) => sha(sha(m, i, 64), o, 64);
+}
+const cat = (...a) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+const enc = (s) => new TextEncoder().encode(s), hex = (a) => Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
+const unhex = (s) => Uint8Array.from(s.match(/../g) || [], (x) => parseInt(x, 16));
+function pbkdf2(pw, salt, rounds) {
+  const h = hmac(enc(pw)); let u = h(cat(salt, [0, 0, 0, 1])); const o = u.slice();
+  for (let i = 1; i < rounds; i++) { u = h(u); for (let j = 0; j < 32; j++) o[j] ^= u[j]; } return o;
+}
+const mac = (key, nonce, cmd, arg, extra) => hmac(key)(cat(enc('tilter1'), nonce, [cmd, arg], extra || [])).slice(0, 16);
+
+// ---------------------------------------------------------------- 연결: 기체의 와이파이 화면이면 HTTP, 아니면 블루투스
+if (typeof document !== 'undefined') {
+const $ = (i) => document.getElementById(i), ON = 1, OFF = 2, WIFI = 3, OTA = 4;
+const HTTP = location.protocol === 'http:' && (location.hostname === '192.168.4.1' || new URLSearchParams(location.search).has('http'));
+const U = (n) => `7469000${n}-6c74-6572-8000-00805f9b34fb`;
+const RESULT = ['', '하는 중', '됐습니다', '이미 그 상태입니다', '켜지지 않았습니다. 충전 플러그가 꽂혀 있거나 배터리가 약할 수 있습니다', '배터리가 부족해 켜지 않았습니다 (셀 3.2 V 미만)',
+  '시동이 걸려 있어 하지 않았습니다', '비행 컨트롤러가 응답하지 않아 끄지 않았습니다', '비행 컨트롤러가 거절했습니다. 땅에 놓고 5 초 뒤에 다시 하세요', '비행 컨트롤러에 끄기 스크립트가 없습니다',
+  '비행 컨트롤러에서 대답이 없습니다', '껐지만 아직 켜져 있습니다. USB 나 충전기를 확인하세요', '모르는 명령입니다', '기체가 켜져 있습니다'];
+const NAME = { 1: '켜기', 2: '끄기', 3: '와이파이' };
+let link = null, key = null, keyFor = '', last = null, busy = false;
+
+function say(t, bad) { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; }
+const password = () => $('pw').value.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+const http = {
+  async open() { return this; },
+  async get(p) { const r = await fetch(p, { cache: 'no-store', signal: AbortSignal.timeout(4000) }); if (!r.ok) throw new Error(r.status); return r.text(); },
+  async status() { const [s, v] = (await this.get('/api/status')).split(' '); $('ver').textContent = v || ''; return unhex(s); },
+  async nonce() { return unhex(await this.get('/api/nonce')); },
+  async send(b) { const r = await fetch('/api/cmd', { method: 'POST', body: hex(b) }); if (r.status === 401) throw new Error('auth'); if (!r.ok) throw new Error(r.status); return unhex((await r.text()).split(' ')[0]); },
+};
+const ble = {
+  async open() {
+    this.dev = this.dev || await navigator.bluetooth.requestDevice({ filters: [{ services: [U(1)] }] });
+    this.dev.ongattserverdisconnected = () => lost();
+    const s = await (await this.dev.gatt.connect()).getPrimaryService(U(1));
+    [this.s, this.n, this.c] = [await s.getCharacteristic(U(2)), await s.getCharacteristic(U(3)), await s.getCharacteristic(U(4))];
+    this.s.oncharacteristicvaluechanged = (e) => show(bytes(e.target.value));
+    await this.s.startNotifications(); $('name').textContent = this.dev.name || 'Tilter'; $('ssid').textContent = this.dev.name || '';
+    return this;
+  },
+  async status() { return bytes(await this.s.readValue()); },
+  async nonce() { return bytes(await this.n.readValue()); },
+  async send(b) { try { await this.c.writeValueWithResponse(b); } catch (e) { if (this.dev.gatt.connected) throw new Error('auth'); throw e; } return this.status(); },
+};
+const bytes = (v) => new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice();
+
+function lost() {
+  link = null; $('panel').hidden = true; $('login').hidden = false;
+  say(last && last[1] & 2 ? '시동이 걸려 무선이 꺼졌습니다. 시동을 끄면 다시 연결할 수 있습니다' : '연결이 끊겼습니다. 다시 연결하세요');
+}
+function show(s) {
+  last = s; const f = s[1], on = f & 1, mv = s[2] | s[3] << 8, r = s[5];
+  $('state').className = on ? 'state on' : 'state'; $('st').textContent = on ? '켜짐' : '꺼짐';
+  $('bat').textContent = mv > 5000 ? `${(mv / 1000).toFixed(1)} V (셀 ${(mv / 4000).toFixed(2)} V)` : '알 수 없음';
+  $('arm').textContent = !on ? '-' : f & 2 ? '걸림' : f & 8 ? '꺼짐' : 'FC 응답 없음';
+  $('wf').textContent = f & 4 ? (s[7] ? `켜짐 (${s[7]} 분 남음)` : '켜짐') : '꺼짐';
+  $('wifi').textContent = f & 4 ? '와이파이 끄기' : on ? '와이파이 켜기' : '와이파이 10 분 켜기';
+  if (s[6] && r) say(`${NAME[s[4]] || ''}: ${RESULT[r] || r}`, r > 3);
+  lock();
+}
+function lock() {
+  const wait = busy || (last && last[5] === 1);
+  for (const i of ['on', 'off', 'wifi', 'up']) $(i).disabled = wait;
+  if (last && !wait) { $('on').disabled = !!(last[1] & 1); $('off').disabled = !(last[1] & 1); }
+}
+async function sign(cmd, arg, extra) {
+  const n = await link.nonce(), id = n.slice(16, 22), pw = password(), k = pw + hex(id);
+  if (pw.length !== 12) throw new Error('pw');
+  if (keyFor !== k) { key = pbkdf2(pw, id, 10000); keyFor = k; }
+  $('ssid').textContent = `Tilter-${hex(id.slice(4)).toUpperCase()}`;
+  return mac(key, n.slice(0, 16), cmd, arg, extra);
+}
+async function run(f) {
+  if (busy) return;
+  busy = true; lock();
+  try { await f(); } catch (e) {
+    const m = String(e.message);
+    if (m === 'pw') say('암호는 글자와 숫자 12 개입니다', true);
+    else if (m === 'auth') say('암호가 맞지 않습니다', true);
+    else if (e.name === 'NotFoundError') say('');
+    else say(`되지 않았습니다. 가까이에서 다시 해 보세요 (${m})`, true);
+  }
+  busy = false; lock();
+}
+const command = (cmd, arg) => run(async () => { say('보내는 중'); show(await link.send(cat([cmd, arg], await sign(cmd, arg)))); });
+
+$('form').onsubmit = (e) => { e.preventDefault(); run(async () => {
+  if (password().length !== 12) throw new Error('pw');
+  try { $('keep').checked ? localStorage.setItem('tilter-pw', password()) : localStorage.removeItem('tilter-pw'); } catch (_) { /* 저장할 수 없는 브라우저 */ }
+  say('연결하는 중'); link = await (HTTP ? http : ble).open(); say('');
+  show(await link.status()); $('login').hidden = true; $('panel').hidden = false; $('fw').hidden = !HTTP;
+}); };
+$('on').onclick = () => command(ON, 0);
+let sure = 0;
+$('off').onclick = () => {
+  if (Date.now() - sure > 4000) { sure = Date.now(); $('off').textContent = '한 번 더 누르면 끔'; $('off').className = 'sure';
+    setTimeout(() => { $('off').textContent = '끄기'; $('off').className = ''; }, 4000); return; }
+  sure = 0; $('off').textContent = '끄기'; $('off').className = ''; command(OFF, 0);
+};
+$('wifi').onclick = () => command(WIFI, last[1] & 4 ? 0 : 10);
+$('up').onclick = () => run(async () => {
+  const f = $('file').files[0]; if (!f) return say('파일을 고르세요', true);
+  const d = new Uint8Array(await f.arrayBuffer());
+  if (d[0] !== 0xe9) return say('ESP32 펌웨어 파일이 아닙니다', true);
+  say('넣는 중. 전원을 빼지 마세요'); const h = sha(d), m = await sign(OTA, 0, h);
+  const r = await fetch('/api/ota', { method: 'POST', body: d, headers: { 'X-Sha256': hex(h), 'X-Mac': hex(m) } });
+  if (r.status === 401) throw new Error('auth'); if (!r.ok) throw new Error(await r.text());
+  say('넣었습니다. 다시 시작하면 와이파이에 다시 붙으세요');
+});
+setInterval(async () => { if (link && !busy && !document.hidden) { try { show(await link.status()); } catch (_) { if (HTTP) say('기체에 닿지 않습니다', true); } } }, 2000);
+try { const p = localStorage.getItem('tilter-pw'); if (p) { $('pw').value = p; $('keep').checked = true; } } catch (_) { /* 저장할 수 없는 브라우저 */ }
+if (!HTTP && !navigator.bluetooth) { $('nobt').hidden = false; $('connect').disabled = true; }
+}
+</script>
+</body>
+</html>
